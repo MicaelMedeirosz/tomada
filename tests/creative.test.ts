@@ -63,18 +63,49 @@ test("a rota usa o modelo configurado e valida o conteúdo retornado pela NVIDIA
     assert.deepEqual(await response.json(), { mode: "nvidia", creative });
 
     returnedContent = JSON.stringify({ ...creative, scenes: creative.scenes.map(scene => ({ ...scene, seconds: 1 })) });
-    assert.equal((await request(JSON.stringify(exampleBrief))).status, 502);
+    const wrongDuration = await request(JSON.stringify(exampleBrief));
+    assert.equal(wrongDuration.status, 502);
+    assert.match((await wrongDuration.json()).error, /duração das cenas/);
 
     returnedContent = "{}";
     const invalid = await request(JSON.stringify(exampleBrief));
     assert.equal(invalid.status, 502);
-    assert.doesNotMatch(await invalid.text(), /chave-ficticia/);
+    const invalidBody = await invalid.json();
+    assert.equal(invalidBody.code, "nvidia_invalid_output");
+    assert.match(invalidBody.error, /fora do formato/);
+    assert.doesNotMatch(JSON.stringify(invalidBody), /chave-ficticia/);
     assert.equal(mockFetch.mock.callCount(), 3);
   } finally {
     if (oldKey === undefined) delete process.env.NVIDIA_API_KEY;
     else process.env.NVIDIA_API_KEY = oldKey;
     if (oldModel === undefined) delete process.env.NVIDIA_MODEL;
     else process.env.NVIDIA_MODEL = oldModel;
+  }
+});
+
+test("as rotas expõem o status da API sem repassar o corpo da NVIDIA", async context => {
+  const oldKey = process.env.NVIDIA_API_KEY;
+  process.env.NVIDIA_API_KEY = "chave-ficticia-exclusiva-do-teste";
+  let providerStatus = 401;
+  context.mock.method(globalThis, "fetch", async () => Response.json({
+    error: { message: "mensagem upstream privada com chave-ficticia-exclusiva-do-teste" },
+  }, { status: providerStatus }));
+  try {
+    const unauthorized = await request(JSON.stringify(exampleBrief));
+    assert.equal(unauthorized.status, 502);
+    const unauthorizedBody = await unauthorized.json();
+    assert.equal(unauthorizedBody.code, "nvidia_http");
+    assert.equal(unauthorizedBody.providerStatus, 401);
+    assert.match(unauthorizedBody.error, /HTTP 401.*autenticação/i);
+    assert.doesNotMatch(JSON.stringify(unauthorizedBody), /upstream|chave-ficticia/);
+
+    providerStatus = 429;
+    const limited = await sceneRequest(1);
+    assert.equal(limited.status, 502);
+    assert.match((await limited.json()).error, /HTTP 429.*limite de uso/i);
+  } finally {
+    if (oldKey === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = oldKey;
   }
 });
 

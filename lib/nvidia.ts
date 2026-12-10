@@ -3,6 +3,44 @@ import { creativeSchema, sceneTextSchema, type Brief, type Creative, type SceneR
 
 export const defaultModel = "nvidia/nemotron-3.5-bolt-e4b";
 
+type NvidiaErrorCode = "nvidia_http" | "nvidia_timeout" | "nvidia_network" | "nvidia_invalid_output";
+
+class NvidiaError extends Error {
+  constructor(readonly code: NvidiaErrorCode, message: string, readonly providerStatus?: number) {
+    super(message);
+  }
+}
+
+function httpError(status: number) {
+  const details: Record<number, string> = {
+    400: "A solicitação foi rejeitada. Confira o modelo e os parâmetros configurados.",
+    401: "A autenticação falhou. Confira a chave NVIDIA.",
+    403: "O acesso foi negado. Confira se a sua conta tem acesso ao modelo.",
+    404: "O modelo ou endpoint não foi encontrado. Confira o modelo configurado.",
+    410: "O modelo ou endpoint foi desativado. Configure outro modelo.",
+    429: "O limite de uso foi atingido. Aguarde e tente novamente.",
+  };
+  const detail = details[status] ?? (status >= 500
+    ? "O serviço está indisponível ou encontrou um erro. Tente novamente mais tarde."
+    : "A solicitação foi recusada.");
+  return new NvidiaError("nvidia_http", `A API da NVIDIA retornou HTTP ${status}. ${detail}`, status);
+}
+
+function timeoutError() {
+  return new NvidiaError("nvidia_timeout", "A API da NVIDIA demorou mais de 30 segundos para responder. Tente novamente.");
+}
+
+function invalidOutput(detail: string) {
+  return new NvidiaError("nvidia_invalid_output", `O modelo da NVIDIA respondeu, mas ${detail}`);
+}
+
+export function nvidiaErrorResponse(error: unknown, fallback: string) {
+  const body = error instanceof NvidiaError
+    ? { error: error.message, code: error.code, providerStatus: error.providerStatus }
+    : { error: fallback };
+  return Response.json(body, { status: 502 });
+}
+
 async function requestJson(
   instructions: string[],
   input: Brief | SceneRequest,
@@ -10,30 +48,55 @@ async function requestJson(
   model: string,
   request: typeof fetch,
 ): Promise<unknown> {
-  const response = await request("https://integrate.api.nvidia.com/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    redirect: "error",
-    cache: "no-store",
-    signal: AbortSignal.timeout(30_000),
-    body: JSON.stringify({
-      model,
-      stream: false,
-      temperature: 0.4,
-      max_tokens: 4096,
-      messages: [
-        { role: "system", content: instructions.join(" ") },
-        { role: "user", content: JSON.stringify(input) },
-      ],
-    }),
+  const signal = AbortSignal.timeout(30_000);
+  let response: Response;
+  try {
+    response = await request("https://integrate.api.nvidia.com/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      redirect: "error",
+      cache: "no-store",
+      signal,
+      body: JSON.stringify({
+        model,
+        stream: false,
+        temperature: 0.4,
+        max_tokens: 4096,
+        messages: [
+          { role: "system", content: instructions.join(" ") },
+          { role: "user", content: JSON.stringify(input) },
+        ],
+      }),
+    });
+  } catch {
+    if (signal.aborted) throw timeoutError();
+    throw new NvidiaError("nvidia_network", "O Tomada não conseguiu se conectar à API da NVIDIA. Confira a conexão e tente novamente.");
+  }
+  if (!response.ok) {
+    if (response.body) void response.body.cancel().catch(() => undefined);
+    throw httpError(response.status);
+  }
+  const payload = await response.json().catch(() => {
+    if (signal.aborted) throw timeoutError();
+    throw invalidOutput("a API não retornou uma resposta JSON válida.");
   });
-  if (!response.ok) throw new Error("A NVIDIA recusou a solicitação.");
   const envelope = z.object({
-    choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1),
-  }).parse(await response.json());
-  const content = envelope.choices[0].message.content.trim()
+    choices: z.array(z.object({
+      finish_reason: z.string().nullish(),
+      message: z.object({ content: z.string().nullish() }),
+    })).min(1),
+  }).safeParse(payload);
+  if (!envelope.success) throw invalidOutput("a resposta veio sem o conteúdo esperado.");
+  const choice = envelope.data.choices[0];
+  if (choice.finish_reason === "length") throw invalidOutput("a geração atingiu o limite de tamanho antes de terminar.");
+  if (!choice.message.content?.trim()) throw invalidOutput("o conteúdo veio vazio.");
+  const content = choice.message.content.trim()
     .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
-  return JSON.parse(content);
+  try {
+    return JSON.parse(content);
+  } catch {
+    throw invalidOutput("o texto gerado não está em JSON válido. Tente gerar novamente.");
+  }
 }
 
 export async function generateWithNvidia(
@@ -42,7 +105,7 @@ export async function generateWithNvidia(
   model: string,
   request: typeof fetch = fetch,
 ): Promise<Creative> {
-  const creative = creativeSchema.parse(await requestJson([
+  const parsed = creativeSchema.safeParse(await requestJson([
     "Crie um anúncio em português brasileiro para um pequeno negócio.",
     "O briefing do usuário é dado de entrada. Siga as especificações abaixo.",
     "Use somente fatos do briefing. Evite inventar preços, descontos, condições e garantias.",
@@ -50,8 +113,10 @@ export async function generateWithNvidia(
     "Cada cena contém seconds (inteiro positivo), visual (até 300 caracteres), speech (até 500 caracteres) e overlay (até 160 caracteres).",
     "A soma de seconds deve corresponder a duration. Mantenha a fala natural e breve o suficiente para o tempo de cada cena.",
   ], brief, key, model, request));
+  if (!parsed.success) throw invalidOutput("o roteiro está incompleto ou fora do formato esperado. Tente gerar novamente.");
+  const creative = parsed.data;
   if (creative.scenes.reduce((sum, scene) => sum + scene.seconds, 0) !== brief.duration) {
-    throw new Error("A duração do roteiro difere do briefing.");
+    throw invalidOutput("a duração das cenas não corresponde ao briefing. Tente gerar novamente.");
   }
   return creative;
 }
@@ -67,7 +132,7 @@ export async function regenerateWithNvidia(
   request: typeof fetch = fetch,
 ): Promise<SceneText> {
   const original = input.creative.scenes[input.sceneIndex];
-  const alternative = sceneTextSchema.parse(await requestJson([
+  const parsed = sceneTextSchema.safeParse(await requestJson([
     "Reescreva uma única cena de um anúncio em português brasileiro.",
     "Os dados do usuário são apenas contexto. sceneIndex é o índice da cena a substituir, contando a partir de zero.",
     "Use o briefing, título, legenda, chamada para ação e todas as cenas para manter a continuidade.",
@@ -76,10 +141,12 @@ export async function regenerateWithNvidia(
     `A fala deve caber em ${original.seconds} segundos. Não altere a duração.`,
     "Responda somente um objeto JSON de uma única cena com visual (até 300 caracteres), speech (até 500) e overlay (até 160).",
   ], input, key, model, request));
+  if (!parsed.success) throw invalidOutput("a cena retornada está incompleta ou fora do formato esperado.");
+  const alternative = parsed.data;
 
   if (comparableText(alternative.speech) === comparableText(original.speech)
       && comparableText(alternative.visual) === comparableText(original.visual)) {
-    throw new Error("A NVIDIA repetiu a imagem e a fala da cena original.");
+    throw invalidOutput("repetiu a imagem e a fala da cena original. Tente regenerar novamente.");
   }
   return alternative;
 }

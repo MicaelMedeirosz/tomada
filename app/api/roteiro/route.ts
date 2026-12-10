@@ -1,5 +1,5 @@
 import { briefSchema, demoCreative, type Generation } from "../../../lib/creative";
-import { defaultModel, generateWithNvidia } from "../../../lib/nvidia";
+import { defaultModel, generateWithNvidia, nvidiaErrorResponse } from "../../../lib/nvidia";
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
@@ -15,9 +15,7 @@ export async function POST(request: Request) {
     const model = process.env.NVIDIA_MODEL?.trim() || defaultModel;
     const creative = await generateWithNvidia(brief.data, key, model);
     return Response.json({ mode: "nvidia", creative } satisfies Generation);
-  } catch {
-    return Response.json({
-      error: "A NVIDIA não conseguiu gerar um roteiro válido. Confira a configuração ou tente novamente.",
-    }, { status: 502 });
+  } catch (error) {
+    return nvidiaErrorResponse(error, "Não foi possível gerar o roteiro. Tente novamente.");
   }
 }
