@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ChevronDown } from "lucide-react";
+import VideoStudio from "./video-studio";
 import {
   channels, emptyBrief, exampleBrief, goals, sceneSchema, sceneTextLimits, sceneTextSchema, tones,
   type Brief, type Creative, type Generation, type Scene,
@@ -11,6 +12,7 @@ const steps = [
   { id: "briefing", label: "Briefing" },
   { id: "roteiro", label: "Roteiro" },
   { id: "teleprompter", label: "Teleprompter" },
+  { id: "video", label: "Vídeo" },
 ] as const;
 type Step = typeof steps[number]["id"];
 const durationOptions = [15, 30, 45] as const;
@@ -164,6 +166,7 @@ export default function Studio({ demo }: { demo: boolean }) {
   const [copyStatus, setCopyStatus] = useState("");
   const [sceneAction, setSceneAction] = useState<{ index: number; type: "editing" | "regenerating" }>();
   const [sceneFeedback, setSceneFeedback] = useState<{ index: number; message: string; failed?: boolean }>();
+  const [videoBusy, setVideoBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const workflow = useRef<HTMLElement>(null);
   const previousStep = useRef<Step>("briefing");
@@ -171,6 +174,7 @@ export default function Studio({ demo }: { demo: boolean }) {
   const creative = result?.creative;
   const total = creative?.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
   const reviewing = step === "roteiro";
+  const beforeVideo = result ? "teleprompter" : "briefing";
   const activeIndex = steps.findIndex(item => item.id === step);
 
   useEffect(() => {
@@ -278,8 +282,8 @@ export default function Studio({ demo }: { demo: boolean }) {
           <ol>{steps.map(({ id, label }, index) => <li key={id}>
             <button type="button" onClick={() => setStep(id)}
               aria-current={id === step ? "step" : undefined}
-              data-complete={index < activeIndex}
-              disabled={pending || Boolean(sceneAction) || (id !== "briefing" && !result)}>
+              data-complete={Boolean(result) && index < activeIndex}
+              disabled={pending || Boolean(sceneAction) || videoBusy || ((id === "roteiro" || id === "teleprompter") && !result)}>
               <span aria-hidden="true">{index + 1}.</span> {label}
             </button>
           </li>)}</ol>
@@ -325,7 +329,7 @@ export default function Studio({ demo }: { demo: boolean }) {
             </fieldset>
             {error && <p className="error" role="alert">{error}</p>}
           </form>
-        </section></div> : result && creative && <section className="panel output" aria-labelledby="output-heading">
+        </section></div> : step !== "video" && result && creative && <section className="panel output" aria-labelledby="output-heading">
           <div className="panel-header">
             <div><h1 id="output-heading" ref={heading} tabIndex={-1}>{reviewing ? "Roteiro" : "Teleprompter"}</h1>
               <p>{reviewing ? "Revise as cenas, a legenda e a chamada para ação." : "Ajuste a leitura e ensaie antes de gravar."}</p></div>
@@ -383,8 +387,15 @@ export default function Studio({ demo }: { demo: boolean }) {
             {reviewing && <button type="button" className="primary" disabled={Boolean(sceneAction)} onClick={() => setStep("teleprompter")}>
               Ir para teleprompter
             </button>}
+            {!reviewing && <button type="button" className="primary" onClick={() => setStep("video")}>
+              Ir para vídeo
+            </button>}
           </div>
         </section>}
+        <VideoStudio active={step === "video"} headingRef={heading} onBusy={setVideoBusy}
+          branding={creative ? { business: brief.business.trim(), cta: creative.cta } : undefined}
+          backLabel={beforeVideo === "teleprompter" ? "Voltar ao teleprompter" : "Voltar ao briefing"}
+          onBack={() => setStep(beforeVideo)} />
       </div>
     </main>
   </>;
