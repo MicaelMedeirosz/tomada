@@ -1,7 +1,7 @@
 export const videoStyles = [
-  { id: "natural", label: "Natural", description: "Cortes suaves, legendas e uma abertura discreta." },
-  { id: "dynamic", label: "Dinâmico", description: "Cortes mais curtos, zooms leves e destaque para números na fala." },
-  { id: "uncut", label: "Sem cortes", description: "Mantém a gravação inteira e ajusta o áudio e o formato." },
+  { id: "natural", label: "Natural", description: "Cortes naturais, voz limpa e cards de abertura e encerramento." },
+  { id: "dynamic", label: "Dinâmico", description: "Ritmo de Reels: cortes precisos, punch-ins, cards animados e efeitos sonoros." },
+  { id: "uncut", label: "Sem cortes", description: "Preserva todos os trechos e converte para vídeo vertical com volume equilibrado." },
 ] as const;
 
 export type VideoStyle = typeof videoStyles[number]["id"];
@@ -11,7 +11,10 @@ export const videoWidth = 1080;
 export const videoHeight = 1920;
 
 export type ImportedVideo = { id: string; duration: number; hasAudio: boolean };
-export type EditedVideo = { adjustedAudio: boolean; cutPauses: boolean; captions: boolean; motion: boolean };
+export type EditedVideo = {
+  adjustedAudio: boolean; cutPauses: boolean; captions: boolean; motion: boolean;
+  cards?: number; soundEffects?: boolean; removedSeconds?: number; director?: "local" | "nvidia" | "fallback";
+};
 export type VideoJob =
   | { status: "processing"; startedAt: number }
   | { status: "ready"; result: EditedVideo }

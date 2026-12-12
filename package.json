@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@fontsource/poppins": "^5.3.1",
+    "@huggingface/transformers": "^4.3.2",
+    "@napi-rs/canvas": "^1.2.1",
     "lucide-react": "^0.577.0",
     "next": "16.5.1",
     "react": "19.3.1",
