@@ -4,14 +4,14 @@ MVP local em Next.js e TypeScript para pequenos comerciantes. O briefing em PT-B
 
 ## Rodar localmente
 
-Use Node.js 22.12 ou superior. No PowerShell, na pasta do projeto:
+Use Node.js 22.13 ou superior. No PowerShell, na pasta do projeto:
 
 ```powershell
 npm.cmd ci
 npm.cmd run dev
 ```
 
-Abra [o estúdio local](http://127.0.0.1:3000). Preencha o **Briefing** ou clique em **Usar exemplo**. Ao gerar, o estúdio abre a etapa **Roteiro**. Depois de revisar, avance para o **Teleprompter**. Use-o como apoio para gravar e avance para **Vídeo** para importar sua gravação.
+Abra [o estúdio local](http://127.0.0.1:3000). Crie uma conta com e-mail e senha ou entre na sua conta local. O dashboard mostra seus criativos iniciados; clique em **Novo criativo** para começar. Preencha o **Briefing** ou clique em **Usar exemplo**. Ao gerar, o estúdio abre a etapa **Roteiro**. Depois de revisar, avance para o **Teleprompter**. Use-o como apoio para gravar e avance para **Vídeo** para importar sua gravação.
 
 Se já tiver uma gravação, abra **Vídeo** diretamente na navegação.
 
@@ -27,9 +27,9 @@ As legendas em português são geradas automaticamente, sem chave de API, pelo W
 
 Com a NVIDIA configurada, a opção **Direção com IA** no estilo Dinâmico usa os textos dos cards, a transcrição disponível e os tempos dos cortes para definir a posição dos cards e zooms na linha do tempo. Os textos e tempos retornados passam por validação antes da renderização. Se a API falhar, a edição usa o plano local. O arquivo audiovisual permanece no computador.
 
-O arquivo original do usuário é preservado. O servidor local edita em segundo plano e a página consulta o andamento. A prévia e a exportação usam o mesmo MP4 temporário. Importações e resultados ficam disponíveis por uma hora de inatividade.
+O arquivo original do usuário é preservado. O servidor local edita em segundo plano e a página consulta o andamento. A prévia e a exportação usam o mesmo MP4 temporário. Importações e resultados dos criativos ficam salvos no disco local em `.data/videos/`.
 
-Sem chave, a interface identifica o **Modo demo**. A geração usa modelos de texto locais e os tempos sugeridos para as cenas são estimativas. O briefing e o roteiro ficam na memória da sessão.
+Sem chave, a interface identifica o **Modo demo**. A geração usa modelos de texto locais e os tempos sugeridos para as cenas são estimativas. O briefing, o roteiro, a etapa e o vídeo de cada criativo são salvos automaticamente no computador.
 
 ## Ativar a NVIDIA
 
@@ -47,6 +47,10 @@ npm.cmd run build
 ```
 
 Os testes cobrem campos inválidos, geração demo nas três durações, contrato da rota e seleção de modelo e validação de resposta com a NVIDIA simulada. Eles rodam sem credenciais.
+
+## Persistência local
+
+As contas são armazenadas no SQLite local (`.data/auth.sqlite`) com senhas derivadas por scrypt e sessões por cookie HTTP-only. Os projetos e vídeos ficam em pastas por conta, e uma cópia dos metadados é mantida no navegador para evitar perda em caso de falha temporária de conexão. O primeiro cadastro recupera os projetos criados antes do login. A confirmação de e-mail, recuperação de senha por e-mail e autenticação remota serão integradas com o Supabase.
 
 ## Próximas etapas
 

@@ -19,3 +19,12 @@ export type VideoJob =
   | { status: "processing"; startedAt: number }
   | { status: "ready"; result: EditedVideo }
   | { status: "failed"; error: string };
+
+export type VideoDraft = {
+  recording?: ImportedVideo & { name: string };
+  style: VideoStyle;
+  customText?: Partial<Record<"business" | "headline" | "highlights" | "cta", string>>;
+  aiDirection?: boolean;
+  preview?: EditedVideo & { url: string };
+  pendingJob?: { id: string; signature: string };
+};

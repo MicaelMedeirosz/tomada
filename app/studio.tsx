@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronDown } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowRight, ChevronDown, ChevronLeft, Film, FileText, Plus, Clock3, LogOut } from "lucide-react";
 import VideoStudio from "./video-studio";
+import { newProject, projectStatus, projectTitle, sameBrief, projectSchema, type Project, type ProjectDraft } from "../lib/projects";
+import type { VideoDraft } from "../lib/video";
+import type { AuthUser } from "../lib/auth";
 import {
-  channels, emptyBrief, exampleBrief, goals, sceneSchema, sceneTextLimits, sceneTextSchema, tones,
+  channels, exampleBrief, goals, sceneSchema, sceneTextLimits, sceneTextSchema, tones,
   type Brief, type Creative, type Generation, type Scene,
 } from "../lib/creative";
 
@@ -157,10 +160,13 @@ function Teleprompter({ creative }: { creative: Creative }) {
   </div>;
 }
 
-export default function Studio({ demo }: { demo: boolean }) {
-  const [brief, setBrief] = useState<Brief>(emptyBrief);
-  const [generated, setGenerated] = useState<{ brief: Brief; result: Generation }>();
-  const [step, setStep] = useState<Step>("briefing");
+function CreativeWorkspace({ demo, project, onSave, onBusyChange }: {
+  demo: boolean; project: Project; onSave: (id: string, draft: ProjectDraft) => void; onBusyChange: (busy: boolean) => void;
+}) {
+  const [brief, setBrief] = useState<Brief>(project.brief);
+  const [generated, setGenerated] = useState<{ brief: Brief; result: Generation } | undefined>(project.generated);
+  const [step, setStep] = useState<Step>(project.step);
+  const [videoDraft, setVideoDraft] = useState<VideoDraft | undefined>(project.video);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
@@ -169,13 +175,16 @@ export default function Studio({ demo }: { demo: boolean }) {
   const [videoBusy, setVideoBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const workflow = useRef<HTMLElement>(null);
-  const previousStep = useRef<Step>("briefing");
-  const result = generated?.brief === brief ? generated.result : undefined;
+  const previousStep = useRef<Step>(project.step);
+  const result = sameBrief(generated?.brief, brief) ? generated?.result : undefined;
   const creative = result?.creative;
   const total = creative?.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
   const reviewing = step === "roteiro";
   const beforeVideo = result ? "teleprompter" : "briefing";
   const activeIndex = steps.findIndex(item => item.id === step);
+
+  useEffect(() => { onSave(project.id, { brief, generated, step, video: videoDraft }); }, [project.id, brief, generated, step, videoDraft, onSave]);
+  useEffect(() => { onBusyChange(pending || Boolean(sceneAction) || videoBusy); }, [pending, sceneAction, videoBusy, onBusyChange]);
 
   useEffect(() => {
     if (previousStep.current === step) return;
@@ -213,7 +222,7 @@ export default function Studio({ demo }: { demo: boolean }) {
 
   function replaceScene(index: number, scene: Scene) {
     setGenerated(current => {
-      if (!current || current.brief !== brief) return current;
+      if (!current || !sameBrief(current.brief, brief)) return current;
       const creative = current.result.creative;
       return {
         brief,
@@ -269,14 +278,7 @@ export default function Studio({ demo }: { demo: boolean }) {
     }
   }
 
-  return <>
-    <header className="topbar">
-      <div className="top-inner">
-        <div className="brand">Tomada</div>
-        <span className="mode">{demo ? "Modo demo" : "NVIDIA ativa"}</span>
-      </div>
-    </header>
-    <main className="shell">
+  return     <main className="shell">
       <div className="workspace">
         <nav className="workflow" ref={workflow} aria-label="Etapas do criativo">
           <ol>{steps.map(({ id, label }, index) => <li key={id}>
@@ -392,12 +394,145 @@ export default function Studio({ demo }: { demo: boolean }) {
             </button>}
           </div>
         </section>}
-        <VideoStudio active={step === "video"} headingRef={heading} onBusy={setVideoBusy} aiAvailable={!demo}
+        <VideoStudio active={step === "video"} headingRef={heading} onBusy={setVideoBusy} aiAvailable={!demo} initialDraft={project.video} onDraftChange={setVideoDraft}
           branding={creative ? { business: brief.business.trim(), headline: creative.scenes[0]?.overlay || creative.title,
             highlights: creative.scenes.slice(1, -1).map(scene => scene.overlay).slice(0, 3), cta: creative.cta } : undefined}
           backLabel={beforeVideo === "teleprompter" ? "Voltar ao teleprompter" : "Voltar ao briefing"}
           onBack={() => setStep(beforeVideo)} />
       </div>
-    </main>
+    </main>;
+}
+
+
+const oldCacheKey = "tomada-projects-v1";
+function loadCache(cacheKey: string, legacyOwner: boolean): Project[] {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(cacheKey) ?? (legacyOwner ? localStorage.getItem(oldCacheKey) : null) ?? "[]");
+    return Array.isArray(data) ? data.flatMap(item => { const parsed = projectSchema.safeParse(item); return parsed.success ? [parsed.data] : []; }) : [];
+  } catch { return []; }
+}
+
+function saveToDisk(project: Project) {
+  return fetch("/api/projetos", { method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(project), keepalive: true }).then(response => {
+    if (!response.ok) throw new Error("Falha ao salvar");
+  });
+}
+
+function Dashboard({ projects, loaded, onCreate, onOpen }: {
+  projects: Project[]; loaded: boolean; onCreate: () => void; onOpen: (id: string) => void;
+}) {
+  const [filter, setFilter] = useState<"all" | "working" | "done">("all");
+  const ready = projects.filter(project => projectStatus(project).kind === "done").length;
+  const visible = projects.filter(project => filter === "all" || (filter === "done" ? projectStatus(project).kind === "done" : projectStatus(project).kind !== "done"));
+  return <main className="shell dashboard">
+    <div className="dashboard-header">
+      <div><h1>Meus criativos</h1><p>Continue de onde parou e prepare seu próximo anúncio.</p></div>
+      <button className="primary dashboard-new" type="button" onClick={onCreate}><Plus size={20} aria-hidden="true" /> Novo criativo</button>
+    </div>
+    {projects.length > 0 && <div className="dashboard-filters" aria-label="Filtrar criativos">
+      {([["all", "Todos", projects.length], ["working", "Em andamento", projects.length - ready], ["done", "Prontos", ready]] as const).map(([id, label, count]) =>
+        <button type="button" key={id} className={filter === id ? "active" : ""} onClick={() => setFilter(id)} aria-pressed={filter === id}>{label} <span>{count}</span></button>)}
+    </div>}
+    {!loaded && !projects.length ? <p className="dashboard-empty">Carregando criativos…</p> : !visible.length ? <div className="dashboard-empty">
+      <span className="dashboard-empty-icon"><Film size={30} aria-hidden="true" /></span>
+      <h2>{projects.length ? "Nenhum criativo nesta etapa" : "Seu primeiro criativo começa aqui"}</h2>
+      <p>{projects.length ? "Você pode voltar à lista de todos os projetos." : "Crie um roteiro, grave quando puder e volte para editar e exportar seu vídeo."}</p>
+      {!projects.length && <button className="primary" type="button" onClick={onCreate}><Plus size={19} aria-hidden="true" /> Criar anúncio</button>}
+    </div> : <div className="project-grid">{visible.map(project => {
+      const status = projectStatus(project);
+      const hasScript = sameBrief(project.generated?.brief, project.brief);
+      return <button type="button" className="project-card" key={project.id} onClick={() => onOpen(project.id)}>
+        <div className="project-card-top"><span className="project-icon">{project.video?.recording ? <Film size={24} aria-hidden="true" /> : <FileText size={24} aria-hidden="true" />}</span>
+          <span className={`project-status ${status.kind}`}>{status.label}</span></div>
+        <h2>{projectTitle(project)}</h2>
+        <p>{project.brief.offer || (project.video?.recording ? project.video.recording.name : "Briefing em andamento")}</p>
+        <div className="project-meta"><span>{project.brief.channel}</span>{hasScript && <span>{project.brief.duration} s</span>}</div>
+        <div className="project-card-bottom"><span><Clock3 size={14} aria-hidden="true" /> {new Date(project.updatedAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })}</span>
+          <strong>{status.kind === "done" ? "Abrir criativo" : "Continuar"} <ArrowRight size={16} aria-hidden="true" /></strong></div>
+      </button>;
+    })}</div>}
+  </main>;
+}
+
+export default function Studio({ demo, user }: { demo: boolean; user: AuthUser }) {
+  const cacheKey = `tomada-projects-${user.id}`;
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [activeId, setActiveId] = useState<string>();
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const snapshot = useRef<Project[]>([]);
+  const active = projects.find(project => project.id === activeId);
+
+  const updateList = useCallback((items: Project[]) => {
+    const ordered = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+    snapshot.current = ordered;
+    setProjects(ordered);
+    try { localStorage.setItem(cacheKey, JSON.stringify(ordered)); } catch { /* Disk storage is also available. */ }
+  }, [cacheKey]);
+
+  const writeProject = useCallback((project: Project) => {
+    void saveToDisk(project).then(() => setSaveError("")).catch(() => setSaveError("Não foi possível salvar no disco. O criativo continua no cache deste navegador."));
+  }, []);
+
+  useEffect(() => {
+    const cached = loadCache(cacheKey, user.legacyOwner);
+    updateList(cached);
+    let cancelled = false;
+    void fetch("/api/projetos", { cache: "no-store" }).then(response => {
+      if (!response.ok) throw new Error("Falha ao carregar");
+      return response.json() as Promise<Project[]>;
+    }).then(remote => {
+      if (cancelled) return;
+      const merged = new Map(remote.map(project => [project.id, project]));
+      for (const local of snapshot.current) {
+        if ((merged.get(local.id)?.updatedAt ?? 0) < local.updatedAt) { merged.set(local.id, local); writeProject(local); }
+      }
+      updateList([...merged.values()]);
+    }).catch(() => { if (!cancelled) setSaveError("Não foi possível carregar os criativos do disco. Mostrando o cache local."); })
+      .finally(() => { if (!cancelled) setLoaded(true); });
+    return () => { cancelled = true; };
+  }, [cacheKey, user.legacyOwner, updateList, writeProject]);
+
+  const save = useCallback((id: string, draft: ProjectDraft) => {
+    const previous = snapshot.current.find(project => project.id === id);
+    if (!previous) return;
+    const before = { brief: previous.brief, generated: previous.generated, step: previous.step, video: previous.video };
+    if (JSON.stringify(before) === JSON.stringify(draft)) return;
+    const project = { ...previous, ...draft, updatedAt: Math.max(Date.now(), previous.updatedAt + 1) };
+    updateList(snapshot.current.map(item => item.id === id ? project : item));
+    writeProject(project);
+  }, [updateList, writeProject]);
+
+  function create() {
+    const project = newProject(crypto.randomUUID());
+    updateList([project, ...snapshot.current]);
+    writeProject(project);
+    setActiveId(project.id);
+  }
+
+  async function logout() {
+    try {
+      const response = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) });
+      if (!response.ok) throw new Error();
+      window.location.assign("/");
+    } catch { setSaveError("Não foi possível sair. Tente novamente."); }
+  }
+
+  return <>
+    <header className="topbar"><div className="top-inner">
+      <div className="topbar-left"><div className="brand">Tomada</div>
+        {active && <button type="button" className="dashboard-back" disabled={workspaceBusy} onClick={() => setActiveId(undefined)}><ChevronLeft size={17} aria-hidden="true" /> Meus criativos</button>}
+      </div>
+      <div className="topbar-account"><span className="mode">{demo ? "Modo demo" : "NVIDIA ativa"}</span>
+        <span className="account-avatar" aria-hidden="true">{user.name.trim().charAt(0).toLocaleUpperCase("pt-BR")}</span>
+        <span className="account-name" title={user.email}>{user.name}</span>
+        <button type="button" className="account-logout" disabled={workspaceBusy} onClick={logout} aria-label="Sair da conta"><LogOut size={19} aria-hidden="true" /></button>
+      </div>
+    </div></header>
+    {saveError && <p className="storage-error" role="status">{saveError}</p>}
+    {active ? <CreativeWorkspace key={active.id} project={active} demo={demo} onSave={save} onBusyChange={setWorkspaceBusy} />
+      : <Dashboard projects={projects} loaded={loaded} onCreate={create} onOpen={setActiveId} />}
   </>;
 }

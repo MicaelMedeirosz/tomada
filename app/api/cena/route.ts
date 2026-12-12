@@ -1,7 +1,12 @@
 import { demoScene, sceneRequestSchema, type Scene } from "../../../lib/creative";
 import { defaultModel, nvidiaErrorResponse, regenerateWithNvidia } from "../../../lib/nvidia";
 
+import { requestUser } from "../../../lib/auth";
+
+export const runtime = "nodejs";
+
 export async function POST(request: Request) {
+  if (!requestUser(request)) return Response.json({ error: "Entre na sua conta." }, { status: 401 });
   const body = await request.json().catch(() => null);
   const input = sceneRequestSchema.safeParse(body);
   if (!input.success) {

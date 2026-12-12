@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSession, registerAccount, sessionCookie } from "../lib/auth";
 import { POST } from "../app/api/roteiro/route";
 import { POST as regenerate } from "../app/api/cena/route";
 import { briefSchema, creativeSchema, demoCreative, exampleBrief, sceneSchema } from "../lib/creative";
 
+let cookie = "";
+before(async () => {
+  process.env.TOMADA_DATA_DIR = mkdtempSync(join(tmpdir(), "tomada-creative-test-"));
+  const user = await registerAccount("Teste", "teste@example.invalid", "senha-ficticia-de-teste");
+  assert.ok(user);
+  cookie = `${sessionCookie}=${createSession(user)}`;
+});
+
 function request(body: string) {
-  return POST(new Request("http://localhost/api/roteiro", { method: "POST", body }));
+  return POST(new Request("http://localhost/api/roteiro", { method: "POST", body, headers: { Cookie: cookie } }));
 }
 
 test("valida campos obrigatórios, enumerações e limites", () => {
@@ -113,7 +125,7 @@ const sampleCreative = demoCreative(exampleBrief);
 
 function sceneRequest(sceneIndex: number, creative = sampleCreative) {
   return regenerate(new Request("http://localhost/api/cena", {
-    method: "POST",
+    method: "POST", headers: { Cookie: cookie },
     body: JSON.stringify({ brief: exampleBrief, creative, sceneIndex }),
   }));
 }

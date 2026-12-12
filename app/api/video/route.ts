@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -11,11 +11,11 @@ import { z } from "zod";
 import { editVideo, inspectVideo, VideoError } from "../../../lib/video-edit";
 import { maxVideoBytes, videoStyles, type ImportedVideo, type VideoJob } from "../../../lib/video";
 import { resolveVideoRange } from "../../../lib/video-range";
+import { requestUser, type AuthUser } from "../../../lib/auth";
+import { localDataDirectory } from "../../../lib/local-data";
 
 export const runtime = "nodejs";
 
-const workspace = join(tmpdir(), "tomada-video");
-const expiry = 60 * 60 * 1000;
 const renderTimeout = 10 * 60 * 1000;
 const idSchema = z.uuid();
 const editSchema = z.object({
@@ -34,24 +34,34 @@ function remove(path: string) {
   return rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
 
-async function clearExpired() {
-  const entries = await readdir(workspace, { withFileTypes: true });
-  await Promise.allSettled(entries.filter(entry => entry.isDirectory() && idSchema.safeParse(entry.name).success)
-    .map(async entry => {
-      const path = join(workspace, entry.name);
-      if (Date.now() - (await stat(path)).mtimeMs > expiry) await remove(path);
-    }));
+
+const root = () => join(localDataDirectory(), "videos");
+const videoWorkspace = (user: AuthUser) => join(root(), user.id);
+
+async function recordingFolder(user: AuthUser, id: string) {
+  const path = join(videoWorkspace(user), id);
+  if (await stat(path).catch(() => null)) return path;
+  if (user.legacyOwner) {
+    const oldPaths = [join(root(), id)];
+    if (!process.env.TOMADA_DATA_DIR) oldPaths.push(join(tmpdir(), "tomada-video", id));
+    for (const previous of oldPaths) {
+      if (!await stat(join(previous, "source")).catch(() => null)) continue;
+      await mkdir(videoWorkspace(user), { recursive: true, mode: 0o700 });
+      await rename(previous, path).catch(() => undefined);
+      if (await stat(path).catch(() => null)) return path;
+    }
+  }
+  return path;
 }
 
-async function importRecording(request: Request) {
+async function importRecording(request: Request, user: AuthUser) {
   if (!request.body) throw new VideoError("Selecione um arquivo de vídeo.", 400);
   const tooLarge = () => new VideoError("O arquivo deve ter até 200 MB.", 413);
   if (Number(request.headers.get("content-length")) > maxVideoBytes) throw tooLarge();
 
-  await mkdir(workspace, { recursive: true });
-  await clearExpired();
+  await mkdir(videoWorkspace(user), { recursive: true, mode: 0o700 });
   const id = randomUUID();
-  const folder = join(workspace, id);
+  const folder = join(videoWorkspace(user), id);
   await mkdir(folder);
   try {
     const source = join(folder, "source");
@@ -74,24 +84,21 @@ async function importRecording(request: Request) {
   }
 }
 
-async function prepareEditing(request: Request) {
-  const input = editSchema.safeParse(await request.json().catch(() => null));
-  if (!input.success) throw new VideoError("Escolha um estilo de edição válido.", 400);
-  const { id } = input.data;
-  const folder = join(workspace, id);
-  const metadata = join(folder, "info.json");
-  const pending = await stat(folder).catch(() => null);
-  if (!pending || Date.now() - pending.mtimeMs > expiry) {
-    throw new VideoError("A importação expirou. Importe a gravação novamente.", 404);
-  }
-  await utimes(folder, new Date(), new Date());
-  const info = await readFile(metadata, "utf8").catch(() => null);
-  if (!info) throw new VideoError("A importação expirou. Importe a gravação novamente.", 404);
-  return { folder, info: JSON.parse(info) as Awaited<ReturnType<typeof inspectVideo>>, ...input.data };
+async function loadRecording(user: AuthUser, id: string) {
+  const folder = await recordingFolder(user, id);
+  const info = await readFile(join(folder, "info.json"), "utf8").catch(() => null);
+  if (!info) throw new VideoError("A gravação não foi encontrada. Importe o vídeo novamente.", 404);
+  return { folder, info: JSON.parse(info) as Awaited<ReturnType<typeof inspectVideo>> };
 }
 
-async function processRecording(request: Request) {
-  const { folder, info, style, branding, aiDirection } = await prepareEditing(request);
+async function prepareEditing(request: Request, user: AuthUser) {
+  const input = editSchema.safeParse(await request.json().catch(() => null));
+  if (!input.success) throw new VideoError("Escolha um estilo de edição válido.", 400);
+  return { ...await loadRecording(user, input.data.id), ...input.data };
+}
+
+async function processRecording(request: Request, user: AuthUser) {
+  const { folder, info, style, branding, aiDirection } = await prepareEditing(request, user);
   const output = join(folder, `edit-${randomUUID()}.mp4`);
   try {
     const feedback = await editVideo(join(folder, "source"), output, info, style, request.signal, branding, aiDirection);
@@ -124,8 +131,8 @@ async function writeJob(folder: string, state: VideoJob) {
   await rename(temporary, join(folder, "job.json"));
 }
 
-async function startEditing(request: Request) {
-  const { folder, info, style, branding, aiDirection } = await prepareEditing(request);
+async function startEditing(request: Request, user: AuthUser) {
+  const { folder, info, style, branding, aiDirection } = await prepareEditing(request, user);
   const job = randomUUID();
   const jobFolder = join(folder, job);
   const output = join(jobFolder, "preview.mp4");
@@ -149,11 +156,13 @@ async function startEditing(request: Request) {
 }
 
 export async function GET(request: Request) {
+  const user = requestUser(request);
+  if (!user) return Response.json({ error: "Entre na sua conta." }, { status: 401 });
   const params = new URL(request.url).searchParams;
   const id = idSchema.safeParse(params.get("id"));
   const job = idSchema.safeParse(params.get("job"));
   if (!id.success || !job.success) return Response.json({ error: "Edição inválida." }, { status: 400 });
-  const jobFolder = join(workspace, id.data, job.data);
+  const jobFolder = join(await recordingFolder(user, id.data), job.data);
   const state = await readFile(join(jobFolder, "job.json"), "utf8").catch(() => null);
   if (!state) return Response.json({ error: "A edição expirou. Importe o vídeo novamente." }, { status: 404 });
   const parsed = JSON.parse(state) as VideoJob;
@@ -190,11 +199,13 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const user = requestUser(request);
+  if (!user) return Response.json({ error: "Entre na sua conta." }, { status: 401 });
   const action = new URL(request.url).searchParams.get("acao");
   try {
-    if (action === "importar") return await importRecording(request);
-    if (action === "iniciar") return await startEditing(request);
-    if (action === "editar") return await processRecording(request);
+    if (action === "importar") return await importRecording(request, user);
+    if (action === "iniciar") return await startEditing(request, user);
+    if (action === "editar") return await processRecording(request, user);
     throw new VideoError("Ação de vídeo inválida.", 400);
   } catch (error) {
     if (error instanceof VideoError) return Response.json({ error: error.message }, { status: error.status });
@@ -206,10 +217,12 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const user = requestUser(request);
+  if (!user) return Response.json({ error: "Entre na sua conta." }, { status: 401 });
   const id = idSchema.safeParse(new URL(request.url).searchParams.get("id"));
   if (!id.success) return Response.json({ error: "Arquivo inválido." }, { status: 400 });
   try {
-    await remove(join(workspace, id.data));
+    await remove(await recordingFolder(user, id.data));
     return new Response(null, { status: 204 });
   } catch {
     return Response.json({ error: "Não foi possível limpar o arquivo temporário." }, { status: 500 });

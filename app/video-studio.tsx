@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type RefObject } from "r
 import { AudioLines, Clapperboard, Film, Sparkles, Upload } from "lucide-react";
 import {
   maxVideoBytes, videoHeight, videoStyles, videoWidth,
-  type EditedVideo, type ImportedVideo, type VideoJob, type VideoStyle,
+  type EditedVideo, type ImportedVideo, type VideoDraft, type VideoJob, type VideoStyle,
 } from "../lib/video";
 import type { VideoBranding } from "../lib/video-motion";
 
@@ -50,7 +50,7 @@ function durationText(seconds: number) {
   return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
 }
 
-export default function VideoStudio({ active, headingRef, onBusy, onBack, backLabel, branding, aiAvailable }: {
+export default function VideoStudio({ active, headingRef, onBusy, onBack, backLabel, branding, aiAvailable, initialDraft, onDraftChange }: {
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onBusy: (busy: boolean) => void;
@@ -58,20 +58,22 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
   backLabel: string;
   branding?: VideoBranding;
   aiAvailable: boolean;
+  initialDraft?: VideoDraft;
+  onDraftChange: (draft: VideoDraft) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const player = useRef<HTMLVideoElement>(null);
-  const [recording, setRecording] = useState<Recording>();
-  const [style, setStyle] = useState<VideoStyle>("dynamic");
-  const [aiDirection, setAiDirection] = useState(false);
-  const [customText, setCustomText] = useState<Partial<Record<"business" | "headline" | "highlights" | "cta", string>>>({});
+  const [recording, setRecording] = useState<Recording | undefined>(initialDraft?.recording);
+  const [style, setStyle] = useState<VideoStyle>(initialDraft?.style ?? "dynamic");
+  const [aiDirection, setAiDirection] = useState(initialDraft?.aiDirection ?? false);
+  const [customText, setCustomText] = useState<Partial<Record<"business" | "headline" | "highlights" | "cta", string>>>(initialDraft?.customText ?? {});
   const [busy, setBusy] = useState<"uploading" | "editing">();
   const [filename, setFilename] = useState("");
   const [progress, setProgress] = useState(0);
-  const [preview, setPreview] = useState<Preview>();
+  const [preview, setPreview] = useState<Preview | undefined>(initialDraft?.preview);
   const [previewDuration, setPreviewDuration] = useState<number>();
   const [error, setError] = useState("");
-  const [pendingJob, setPendingJob] = useState<{ id: string; signature: string }>();
+  const [pendingJob, setPendingJob] = useState<{ id: string; signature: string } | undefined>(initialDraft?.pendingJob);
   const copy = {
     business: customText.business ?? branding?.business ?? "",
     headline: customText.headline ?? branding?.headline ?? "",
@@ -86,6 +88,10 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
   };
   const useAi = style === "dynamic" && aiAvailable && aiDirection;
   const signature = JSON.stringify({ style, branding: requestedBranding, aiDirection: useAi });
+
+  useEffect(() => {
+    onDraftChange({ recording, style, customText, aiDirection, preview, pendingJob });
+  }, [recording, style, customText, aiDirection, preview, pendingJob, onDraftChange]);
 
   useEffect(() => {
     if (!active) player.current?.pause();
