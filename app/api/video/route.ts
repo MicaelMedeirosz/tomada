@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { copyFile, link, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -12,7 +11,7 @@ import { editVideo, inspectVideo, planVideo, renderVideoPlan, VideoError } from 
 import { maxVideoBytes, videoStyles, type ImportedVideo, type VideoJob } from "../../../lib/video";
 import { resolveVideoRange } from "../../../lib/video-range";
 import { requestUser, type AuthUser } from "../../../lib/auth";
-import { localDataDirectory } from "../../../lib/local-data";
+import { recordingFolder, videoWorkspace } from "../../../lib/video-storage";
 import { applyTimelineEdits, timelineEditsSchema, videoTimelineSchema, type TimelineEdits, type VideoTimeline } from "../../../lib/video-timeline";
 
 export const runtime = "nodejs";
@@ -35,25 +34,6 @@ function remove(path: string) {
   return rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
 
-
-const root = () => join(localDataDirectory(), "videos");
-const videoWorkspace = (user: AuthUser) => join(root(), user.id);
-
-async function recordingFolder(user: AuthUser, id: string) {
-  const path = join(videoWorkspace(user), id);
-  if (await stat(path).catch(() => null)) return path;
-  if (user.legacyOwner) {
-    const oldPaths = [join(root(), id)];
-    if (!process.env.TOMADA_DATA_DIR) oldPaths.push(join(tmpdir(), "tomada-video", id));
-    for (const previous of oldPaths) {
-      if (!await stat(join(previous, "source")).catch(() => null)) continue;
-      await mkdir(videoWorkspace(user), { recursive: true, mode: 0o700 });
-      await rename(previous, path).catch(() => undefined);
-      if (await stat(path).catch(() => null)) return path;
-    }
-  }
-  return path;
-}
 
 async function importRecording(request: Request, user: AuthUser) {
   if (!request.body) throw new VideoError("Selecione um arquivo de vídeo.", 400);

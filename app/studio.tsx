@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ChevronDown, ChevronLeft, Film, FileText, Plus, Clock3, LogOut } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronLeft, Film, FileText, Plus, Clock3, LogOut, Trash2 } from "lucide-react";
 import VideoStudio from "./video-studio";
 import { newProject, projectStatus, projectTitle, sameBrief, projectSchema, type Project, type ProjectDraft } from "../lib/projects";
 import type { VideoDraft } from "../lib/video";
@@ -415,14 +415,31 @@ function loadCache(cacheKey: string, legacyOwner: boolean): Project[] {
 function saveToDisk(project: Project) {
   return fetch("/api/projetos", { method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(project), keepalive: true }).then(response => {
+    if (response.status === 410) return false;
     if (!response.ok) throw new Error("Falha ao salvar");
+    return true;
   });
 }
 
-function Dashboard({ projects, loaded, onCreate, onOpen }: {
-  projects: Project[]; loaded: boolean; onCreate: () => void; onOpen: (id: string) => void;
+function Dashboard({ projects, loaded, onCreate, onOpen, onDelete }: {
+  projects: Project[]; loaded: boolean; onCreate: () => void; onOpen: (id: string) => void; onDelete: (project: Project) => Promise<void>;
 }) {
   const [filter, setFilter] = useState<"all" | "working" | "done">("all");
+  const [selected, setSelected] = useState<Project>();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (selected && !dialog.current?.open) dialog.current?.showModal();
+    if (!selected && dialog.current?.open) dialog.current.close();
+  }, [selected]);
+  async function confirmDelete() {
+    if (!selected || deleting) return;
+    setDeleting(true); setDeleteError("");
+    try { await onDelete(selected); setSelected(undefined); }
+    catch (issue) { setDeleteError(issue instanceof Error ? issue.message : "Não foi possível excluir o criativo."); }
+    finally { setDeleting(false); }
+  }
   const ready = projects.filter(project => projectStatus(project).kind === "done").length;
   const visible = projects.filter(project => filter === "all" || (filter === "done" ? projectStatus(project).kind === "done" : projectStatus(project).kind !== "done"));
   return <main className="shell dashboard">
@@ -442,7 +459,7 @@ function Dashboard({ projects, loaded, onCreate, onOpen }: {
     </div> : <div className="project-grid">{visible.map(project => {
       const status = projectStatus(project);
       const hasScript = sameBrief(project.generated?.brief, project.brief);
-      return <button type="button" className="project-card" key={project.id} onClick={() => onOpen(project.id)}>
+      return <article className="project-card" key={project.id}><button type="button" className="project-card-open" onClick={() => onOpen(project.id)}>
         <div className="project-card-top"><span className="project-icon">{project.video?.recording ? <Film size={24} aria-hidden="true" /> : <FileText size={24} aria-hidden="true" />}</span>
           <span className={`project-status ${status.kind}`}>{status.label}</span></div>
         <h2>{projectTitle(project)}</h2>
@@ -450,8 +467,19 @@ function Dashboard({ projects, loaded, onCreate, onOpen }: {
         <div className="project-meta"><span>{project.brief.channel}</span>{hasScript && <span>{project.brief.duration} s</span>}</div>
         <div className="project-card-bottom"><span><Clock3 size={14} aria-hidden="true" /> {new Date(project.updatedAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })}</span>
           <strong>{status.kind === "done" ? "Abrir criativo" : "Continuar"} <ArrowRight size={16} aria-hidden="true" /></strong></div>
-      </button>;
+      </button><button type="button" className="project-delete" title="Excluir criativo" aria-label={`Excluir ${projectTitle(project)}`}
+        onClick={() => { setDeleteError(""); setSelected(project); }}><Trash2 size={17} aria-hidden="true" /></button></article>;
     })}</div>}
+    <dialog ref={dialog} className="project-delete-dialog" aria-labelledby="delete-project-title" onCancel={event => {
+      event.preventDefault(); if (!deleting) setSelected(undefined);
+    }}>
+      {selected && <><div className="delete-dialog-icon"><Trash2 size={23} aria-hidden="true" /></div>
+        <h2 id="delete-project-title">Excluir criativo?</h2><p>O criativo <strong>{projectTitle(selected)}</strong>, seu roteiro e os vídeos associados serão apagados. Essa ação é permanente.</p>
+        {deleteError && <p className="error" role="alert">{deleteError}</p>}
+        <div className="delete-dialog-actions"><button type="button" className="secondary" disabled={deleting} autoFocus onClick={() => setSelected(undefined)}>Cancelar</button>
+          <button type="button" className="primary delete-confirm" disabled={deleting} onClick={confirmDelete}>{deleting ? "Excluindo…" : "Excluir criativo"}</button></div>
+      </>}
+    </dialog>
   </main>;
 }
 
@@ -463,30 +491,36 @@ export default function Studio({ demo, user }: { demo: boolean; user: AuthUser }
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
   const snapshot = useRef<Project[]>([]);
+  const deleted = useRef(new Set<string>());
   const active = projects.find(project => project.id === activeId);
 
   const updateList = useCallback((items: Project[]) => {
-    const ordered = [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+    const ordered = items.filter(item => !deleted.current.has(item.id)).sort((a, b) => b.updatedAt - a.updatedAt);
     snapshot.current = ordered;
     setProjects(ordered);
     try { localStorage.setItem(cacheKey, JSON.stringify(ordered)); } catch { /* Disk storage is also available. */ }
   }, [cacheKey]);
 
   const writeProject = useCallback((project: Project) => {
-    void saveToDisk(project).then(() => setSaveError("")).catch(() => setSaveError("Não foi possível salvar no disco. O criativo continua no cache deste navegador."));
-  }, []);
+    void saveToDisk(project).then(saved => {
+      if (!saved) { deleted.current.add(project.id); updateList(snapshot.current); }
+      setSaveError("");
+    }).catch(() => setSaveError("Não foi possível salvar no disco. O criativo continua no cache deste navegador."));
+  }, [updateList]);
 
   useEffect(() => {
     const cached = loadCache(cacheKey, user.legacyOwner);
     updateList(cached);
     let cancelled = false;
-    void fetch("/api/projetos", { cache: "no-store" }).then(response => {
+    void fetch("/api/projetos?includeDeleted=1", { cache: "no-store" }).then(response => {
       if (!response.ok) throw new Error("Falha ao carregar");
-      return response.json() as Promise<Project[]>;
-    }).then(remote => {
+      return response.json() as Promise<{ projects: Project[]; deletedIds: string[] }>;
+    }).then(({ projects: remote, deletedIds }) => {
       if (cancelled) return;
+      for (const id of deletedIds) deleted.current.add(id);
       const merged = new Map(remote.map(project => [project.id, project]));
       for (const local of snapshot.current) {
+        if (deleted.current.has(local.id)) continue;
         if ((merged.get(local.id)?.updatedAt ?? 0) < local.updatedAt) { merged.set(local.id, local); writeProject(local); }
       }
       updateList([...merged.values()]);
@@ -512,6 +546,25 @@ export default function Studio({ demo, user }: { demo: boolean; user: AuthUser }
     setActiveId(project.id);
   }
 
+  async function removeProject(project: Project) {
+    const response = await fetch("/api/projetos", { method: "DELETE", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: project.id, recordingId: project.video?.recording?.id }) });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body?.deleted) throw new Error(body?.error || "Não foi possível excluir o criativo.");
+    deleted.current.add(project.id);
+    updateList(snapshot.current);
+    if (activeId === project.id) setActiveId(undefined);
+    try {
+      const removed: string[] = body.removedRecordings ?? [];
+      const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index));
+      for (const key of keys) if (key && removed.some(id => key.startsWith(`tomada-timeline-${id}-`))) localStorage.removeItem(key);
+      if (user.legacyOwner) {
+        const legacy: unknown = JSON.parse(localStorage.getItem(oldCacheKey) ?? "[]");
+        if (Array.isArray(legacy)) localStorage.setItem(oldCacheKey, JSON.stringify(legacy.filter(item => item?.id !== project.id)));
+      }
+    } catch { /* Account project storage has already been updated. */ }
+  }
+
   async function logout() {
     try {
       const response = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) });
@@ -533,6 +586,6 @@ export default function Studio({ demo, user }: { demo: boolean; user: AuthUser }
     </div></header>
     {saveError && <p className="storage-error" role="status">{saveError}</p>}
     {active ? <CreativeWorkspace key={active.id} project={active} demo={demo} onSave={save} onBusyChange={setWorkspaceBusy} />
-      : <Dashboard projects={projects} loaded={loaded} onCreate={create} onOpen={setActiveId} />}
+      : <Dashboard projects={projects} loaded={loaded} onCreate={create} onOpen={setActiveId} onDelete={removeProject} />}
   </>;
 }
