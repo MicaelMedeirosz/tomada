@@ -26,5 +26,6 @@ export type VideoDraft = {
   customText?: Partial<Record<"business" | "headline" | "highlights" | "cta", string>>;
   aiDirection?: boolean;
   preview?: EditedVideo & { url: string };
+  timelinePending?: boolean;
   pendingJob?: { id: string; signature: string };
 };

@@ -31,6 +31,12 @@ O arquivo original do usuário é preservado. O servidor local edita em segundo 
 
 Sem chave, a interface identifica o **Modo demo**. A geração usa modelos de texto locais e os tempos sugeridos para as cenas são estimativas. O briefing, o roteiro, a etapa e o vídeo de cada criativo são salvos automaticamente no computador.
 
+## Ajustar a timeline
+
+Após terminar a edição, clique em **Ajustar edição** para abrir a timeline. Selecione um card ou uma legenda na faixa correspondente e altere seu texto, cores, tamanho, posição ou tempo de entrada e saída. Também é possível arrastar elementos diretamente na prévia e mover ou redimensionar os blocos na timeline. O controle de zoom permite navegar em vídeos mais longos.
+
+Os ajustes são salvos no projeto automaticamente. Clique em **Renderizar vídeo** para gerar uma nova versão do MP4 com as alterações e os efeitos sonoros sincronizados. A gravação e a versão anterior são preservadas, e os cortes e zooms da edição automática permanecem na timeline. O áudio da prévia interativa inclui a voz tratada; os efeitos sonoros completos são aplicados na nova renderização.
+
 ## Ativar a NVIDIA
 
 1. Execute `Copy-Item .env.example .env.local`.

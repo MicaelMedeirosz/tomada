@@ -21,6 +21,7 @@ const videoDraftSchema = z.object({
     cards: z.number().nonnegative().optional(), soundEffects: z.boolean().optional(), removedSeconds: z.number().nonnegative().optional(),
     director: z.enum(["local", "nvidia", "fallback"]).optional(),
   }).optional(),
+  timelinePending: z.boolean().optional(),
   pendingJob: z.object({ id: z.uuid(), signature: z.string().max(1200) }).optional(),
 });
 export const projectSchema = z.object({

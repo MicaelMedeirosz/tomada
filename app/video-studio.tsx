@@ -7,6 +7,8 @@ import {
   type EditedVideo, type ImportedVideo, type VideoDraft, type VideoJob, type VideoStyle,
 } from "../lib/video";
 import type { VideoBranding } from "../lib/video-motion";
+import { editsOf, type TimelineResponse, type VideoTimeline } from "../lib/video-timeline";
+import TimelineEditor from "./timeline-editor";
 
 type Recording = ImportedVideo & { name: string };
 type Preview = EditedVideo & { url: string };
@@ -67,12 +69,14 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
   const [style, setStyle] = useState<VideoStyle>(initialDraft?.style ?? "dynamic");
   const [aiDirection, setAiDirection] = useState(initialDraft?.aiDirection ?? false);
   const [customText, setCustomText] = useState<Partial<Record<"business" | "headline" | "highlights" | "cta", string>>>(initialDraft?.customText ?? {});
-  const [busy, setBusy] = useState<"uploading" | "editing">();
+  const [busy, setBusy] = useState<"uploading" | "editing" | "preparing">();
   const [filename, setFilename] = useState("");
   const [progress, setProgress] = useState(0);
   const [preview, setPreview] = useState<Preview | undefined>(initialDraft?.preview);
   const [previewDuration, setPreviewDuration] = useState<number>();
   const [error, setError] = useState("");
+  const [editor, setEditor] = useState<{ response: TimelineResponse; job: string }>();
+  const [timelinePending, setTimelinePending] = useState(initialDraft?.timelinePending ?? false);
   const [pendingJob, setPendingJob] = useState<{ id: string; signature: string } | undefined>(initialDraft?.pendingJob);
   const copy = {
     business: customText.business ?? branding?.business ?? "",
@@ -90,8 +94,8 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
   const signature = JSON.stringify({ style, branding: requestedBranding, aiDirection: useAi });
 
   useEffect(() => {
-    onDraftChange({ recording, style, customText, aiDirection, preview, pendingJob });
-  }, [recording, style, customText, aiDirection, preview, pendingJob, onDraftChange]);
+    onDraftChange({ recording, style, customText, aiDirection, preview, timelinePending, pendingJob });
+  }, [recording, style, customText, aiDirection, preview, timelinePending, pendingJob, onDraftChange]);
 
   useEffect(() => {
     if (!active) player.current?.pause();
@@ -119,6 +123,8 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
       setStyle("dynamic");
       setPendingJob(undefined);
       setPreview(undefined);
+      setEditor(undefined);
+      setTimelinePending(false);
       setPreviewDuration(undefined);
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : "Falha na importação.");
@@ -160,6 +166,7 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
       if (state.status === "failed") throw new Error(state.error);
       setPreviewDuration(undefined);
       setPreview({ ...state.result, url: `/api/video?acao=arquivo&${params}` });
+      setTimelinePending(false);
     } catch (issue) {
       setError(issue instanceof Error && !(issue instanceof TypeError) ? issue.message
         : "Não foi possível conectar ao Tomada para iniciar a edição. Tente novamente.");
@@ -169,10 +176,55 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
     }
   }
 
+  async function openTimeline() {
+    if (!recording || !preview || busy) return;
+    const job = new URLSearchParams(preview.url.split("?")[1]).get("job");
+    if (!job) { setError("A edição não está disponível para ajustes."); return; }
+    player.current?.pause();
+    setBusy("preparing"); onBusy(true); setError("");
+    try {
+      const response = await fetch("/api/video?acao=preparar-timeline", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: recording.id, job, style, branding: requestedBranding, aiDirection: useAi }) });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body?.timeline) throw new Error(body?.error || "Não foi possível preparar a timeline.");
+      setEditor({ response: body as TimelineResponse, job });
+      if (body.revision > 0) setTimelinePending(true);
+    } catch (issue) { setError(issue instanceof Error ? issue.message : "Não foi possível preparar a timeline."); }
+    finally { setBusy(undefined); onBusy(false); }
+  }
+
+  async function renderTimeline(timeline: VideoTimeline, revision: number) {
+    if (!recording || !editor) throw new Error("A edição não está disponível.");
+    onBusy(true);
+    try {
+      const response = await fetch("/api/video?acao=exportar-timeline", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: recording.id, job: editor.job, revision, edits: editsOf(timeline) }) });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body?.job) throw new Error(body?.error || "Não foi possível renderizar a timeline.");
+      const params = new URLSearchParams({ id: recording.id, job: String(body.job) });
+      const statusUrl = `/api/video?acao=status&${params}`;
+      let state = await readEditingStatus(statusUrl);
+      while (state.status === "processing") {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        state = await readEditingStatus(statusUrl);
+      }
+      if (state.status === "failed") throw new Error(state.error);
+      setPreviewDuration(undefined);
+      setPreview({ ...state.result, url: `/api/video?acao=arquivo&${params}` });
+      setTimelinePending(false);
+      setEditor(undefined);
+    } finally { onBusy(false); }
+  }
+
+  if (editor && recording) return <section className="panel output video-panel timeline-active" hidden={!active} aria-label="Ajustar edição">
+    <TimelineEditor initial={editor.response} recordingId={recording.id} job={editor.job} active={active}
+      onClose={pending => { setTimelinePending(pending); setEditor(undefined); }} onPendingChange={setTimelinePending} onRender={renderTimeline} />
+  </section>;
+
   const importing = busy === "uploading" || !recording;
   const heading = importing ? "Importe sua gravação"
     : busy === "editing" ? "Editando seu vídeo"
-      : preview ? "Vídeo" : "Escolha o estilo da edição";
+      : busy === "preparing" ? "Preparando a timeline" : preview ? "Vídeo" : "Escolha o estilo da edição";
 
   return <section className="panel output video-panel" hidden={!active} aria-labelledby="video-heading">
     <div className="panel-header"><h1 id="video-heading" ref={active ? headingRef : undefined} tabIndex={-1}>{heading}</h1></div>
@@ -193,9 +245,9 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
           <span>{progress < 100 ? "Carregando vídeo…" : "Validando vídeo…"}</span>
           <progress aria-label="Importação do vídeo" max={100} value={progress > 0 && progress < 100 ? progress : undefined} />
         </div>}
-      </> : busy === "editing" ? <div className="video-progress" role="status">
+      </> : (busy === "editing" || busy === "preparing") ? <div className="video-progress" role="status">
         <strong>{recording.name}</strong>
-        <span>Transcrevendo a fala, escolhendo os cortes e compondo os efeitos…</span>
+        <span>{busy === "preparing" ? "Carregando os cortes e elementos editáveis…" : "Transcrevendo a fala, escolhendo os cortes e compondo os efeitos…"}</span>
         <progress aria-label="Processamento do vídeo" />
       </div> : preview ? <>
         <p>Assista à versão editada antes de exportar.</p>
@@ -223,10 +275,12 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
               {preview.motion && <li>Efeitos visuais aplicados</li>}
               <li>Formato vertical 9:16</li>
             </ul>
+            {timelinePending && <p className="timeline-pending-message">Há ajustes salvos na timeline. Renderize para atualizar o arquivo MP4.</p>}
             <a className="primary" href={preview.url} download={`${recording.name.replace(/\.[^.]+$/, "")}-tomada.mp4`}>
-              Exportar MP4
+              {timelinePending ? "Exportar MP4 atual" : "Exportar MP4"}
             </a>
-            <button className="secondary video-reedit" type="button" onClick={() => setPreview(undefined)}>Ajustar e editar novamente</button>
+            <button className="secondary video-reedit" type="button" onClick={openTimeline}>Ajustar edição</button>
+            <button className="example video-recreate" type="button" onClick={() => setPreview(undefined)}>Recriar edição automática</button>
             <p className="video-spec">{previewDuration !== undefined && Number.isFinite(previewDuration)
               ? `${durationText(previewDuration)} · ` : ""}{videoWidth} × {videoHeight}</p>
           </div>
