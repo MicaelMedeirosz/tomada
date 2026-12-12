@@ -21,9 +21,12 @@ const idSchema = z.uuid();
 const editSchema = z.object({
   id: idSchema,
   style: z.enum(videoStyles.map(style => style.id)),
+  aiDirection: z.boolean().optional(),
   branding: z.object({
-    business: z.string().trim().min(1).max(100),
-    cta: z.string().trim().min(1).max(160),
+    business: z.string().trim().min(1).max(100).optional(),
+    headline: z.string().trim().min(1).max(160).optional(),
+    highlights: z.array(z.string().trim().min(1).max(160)).max(3).optional(),
+    cta: z.string().trim().min(1).max(160).optional(),
   }).optional(),
 });
 
@@ -88,10 +91,10 @@ async function prepareEditing(request: Request) {
 }
 
 async function processRecording(request: Request) {
-  const { folder, info, style, branding } = await prepareEditing(request);
+  const { folder, info, style, branding, aiDirection } = await prepareEditing(request);
   const output = join(folder, `edit-${randomUUID()}.mp4`);
   try {
-    const feedback = await editVideo(join(folder, "source"), output, info, style, request.signal, branding);
+    const feedback = await editVideo(join(folder, "source"), output, info, style, request.signal, branding, aiDirection);
     const { size } = await stat(output);
     const file = createReadStream(output);
     file.once("close", () => { void remove(output).catch(() => undefined); });
@@ -104,6 +107,9 @@ async function processRecording(request: Request) {
         "X-Tomada-Adjusted-Audio": String(feedback.adjustedAudio),
         "X-Tomada-Captions": String(feedback.captions),
         "X-Tomada-Motion": String(feedback.motion),
+        "X-Tomada-Cards": String(feedback.cards ?? 0),
+        "X-Tomada-Sound-Effects": String(Boolean(feedback.soundEffects)),
+        "X-Tomada-Director": feedback.director ?? "local",
       },
     });
   } catch (error) {
@@ -119,7 +125,7 @@ async function writeJob(folder: string, state: VideoJob) {
 }
 
 async function startEditing(request: Request) {
-  const { folder, info, style, branding } = await prepareEditing(request);
+  const { folder, info, style, branding, aiDirection } = await prepareEditing(request);
   const job = randomUUID();
   const jobFolder = join(folder, job);
   const output = join(jobFolder, "preview.mp4");
@@ -129,7 +135,7 @@ async function startEditing(request: Request) {
   after(async () => {
     const signal = AbortSignal.timeout(renderTimeout);
     try {
-      const result = await editVideo(join(folder, "source"), output, info, style, signal, branding);
+      const result = await editVideo(join(folder, "source"), output, info, style, signal, branding, aiDirection);
       await writeJob(jobFolder, { status: "ready", result });
     } catch (error) {
       await remove(output).catch(() => undefined);

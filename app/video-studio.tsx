@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent, type RefObject } from "react";
+import { AudioLines, Clapperboard, Film, Sparkles, Upload } from "lucide-react";
 import {
   maxVideoBytes, videoHeight, videoStyles, videoWidth,
   type EditedVideo, type ImportedVideo, type VideoJob, type VideoStyle,
@@ -49,25 +50,42 @@ function durationText(seconds: number) {
   return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
 }
 
-export default function VideoStudio({ active, headingRef, onBusy, onBack, backLabel, branding }: {
+export default function VideoStudio({ active, headingRef, onBusy, onBack, backLabel, branding, aiAvailable }: {
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onBusy: (busy: boolean) => void;
   onBack: () => void;
   backLabel: string;
   branding?: VideoBranding;
+  aiAvailable: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const player = useRef<HTMLVideoElement>(null);
   const [recording, setRecording] = useState<Recording>();
-  const [style, setStyle] = useState<VideoStyle>("natural");
+  const [style, setStyle] = useState<VideoStyle>("dynamic");
+  const [aiDirection, setAiDirection] = useState(false);
+  const [customText, setCustomText] = useState<Partial<Record<"business" | "headline" | "highlights" | "cta", string>>>({});
   const [busy, setBusy] = useState<"uploading" | "editing">();
   const [filename, setFilename] = useState("");
   const [progress, setProgress] = useState(0);
   const [preview, setPreview] = useState<Preview>();
   const [previewDuration, setPreviewDuration] = useState<number>();
   const [error, setError] = useState("");
-  const [pendingJob, setPendingJob] = useState<{ id: string; style: VideoStyle }>();
+  const [pendingJob, setPendingJob] = useState<{ id: string; signature: string }>();
+  const copy = {
+    business: customText.business ?? branding?.business ?? "",
+    headline: customText.headline ?? branding?.headline ?? "",
+    highlights: customText.highlights ?? branding?.highlights?.join("\n") ?? "",
+    cta: customText.cta ?? branding?.cta ?? "",
+  };
+  const requestedBranding: VideoBranding | undefined = style === "uncut" ? undefined : {
+    business: copy.business.trim() || undefined,
+    headline: copy.headline.trim() || undefined,
+    highlights: copy.highlights.split(/\r?\n/).map(line => line.trim().slice(0, 160)).filter(Boolean).slice(0, 3),
+    cta: copy.cta.trim() || undefined,
+  };
+  const useAi = style === "dynamic" && aiAvailable && aiDirection;
+  const signature = JSON.stringify({ style, branding: requestedBranding, aiDirection: useAi });
 
   useEffect(() => {
     if (!active) player.current?.pause();
@@ -92,7 +110,7 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
         void fetch(`/api/video?id=${recording.id}`, { method: "DELETE" }).catch(() => undefined);
       }
       setRecording({ ...imported, name: file.name });
-      setStyle("natural");
+      setStyle("dynamic");
       setPendingJob(undefined);
       setPreview(undefined);
       setPreviewDuration(undefined);
@@ -110,12 +128,12 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
     onBusy(true);
     setError("");
     try {
-      let job = pendingJob?.style === style ? pendingJob.id : undefined;
+      let job = pendingJob?.signature === signature ? pendingJob.id : undefined;
       if (!job) {
         const response = await fetch("/api/video?acao=iniciar", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: recording.id, style, branding }),
+          body: JSON.stringify({ id: recording.id, style, branding: requestedBranding, aiDirection: useAi }),
         });
         const body = await response.json().catch(() => null);
         if (!response.ok || !body?.job) {
@@ -123,7 +141,7 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
           throw new Error(body?.error || "Não foi possível iniciar a edição deste vídeo.");
         }
         job = String(body.job);
-        setPendingJob({ id: job, style });
+        setPendingJob({ id: job, signature });
       }
       const params = new URLSearchParams({ id: recording.id, job });
       const statusUrl = `/api/video?acao=status&${params}`;
@@ -158,6 +176,7 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
       {importing ? <>
         <p>Escolha um vídeo para editar.</p>
         <div className="video-import">
+          <span className="video-upload-icon"><Upload aria-hidden="true" size={24} /></span>
           <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => input.current?.click()}>
             Selecionar vídeo
           </button>
@@ -170,7 +189,7 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
         </div>}
       </> : busy === "editing" ? <div className="video-progress" role="status">
         <strong>{recording.name}</strong>
-        <span>Aplicando o estilo {videoStyles.find(option => option.id === style)?.label}…</span>
+        <span>Transcrevendo a fala, escolhendo os cortes e compondo os efeitos…</span>
         <progress aria-label="Processamento do vídeo" />
       </div> : preview ? <>
         <p>Assista à versão editada antes de exportar.</p>
@@ -188,15 +207,20 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
               <button className="example" type="button" onClick={() => input.current?.click()}>Importar outro vídeo</button>
             </div>
             <ul>
-              {style !== "uncut" && preview.adjustedAudio && <li>{preview.cutPauses ? "Pausas longas reduzidas" : "Nenhum corte aplicado"}</li>}
-              {preview.adjustedAudio && <li>Volume ajustado</li>}
-              {preview.captions && <li>Legendas sincronizadas em português</li>}
+              {style !== "uncut" && preview.adjustedAudio && <li>{preview.cutPauses ? `Pausas reduzidas${preview.removedSeconds ? ` · ${durationText(preview.removedSeconds)} removidos` : ""}` : "Ritmo original preservado"}</li>}
+              {preview.adjustedAudio && <li>{style === "uncut" ? "Volume equilibrado" : "Voz tratada com redução de ruído, equalização e compressão"}</li>}
+              {Boolean(preview.cards) && <li>{preview.cards} {preview.cards === 1 ? "card animado" : "cards animados"}</li>}
+              {preview.soundEffects && <li>Efeitos sonoros de transição</li>}
+              {preview.director === "nvidia" && <li>Direção de cards e zooms pela NVIDIA</li>}
+              {preview.director === "fallback" && <li>Direção local aplicada porque a IA não devolveu um plano válido</li>}
+              {preview.captions ? <li>Legendas sincronizadas em português, com destaque da fala</li> : style !== "uncut" && recording.hasAudio && <li>Nenhuma fala reconhecida para legendar</li>}
               {preview.motion && <li>Efeitos visuais aplicados</li>}
               <li>Formato vertical 9:16</li>
             </ul>
             <a className="primary" href={preview.url} download={`${recording.name.replace(/\.[^.]+$/, "")}-tomada.mp4`}>
               Exportar MP4
             </a>
+            <button className="secondary video-reedit" type="button" onClick={() => setPreview(undefined)}>Ajustar e editar novamente</button>
             <p className="video-spec">{previewDuration !== undefined && Number.isFinite(previewDuration)
               ? `${durationText(previewDuration)} · ` : ""}{videoWidth} × {videoHeight}</p>
           </div>
@@ -207,14 +231,40 @@ export default function VideoStudio({ active, headingRef, onBusy, onBack, backLa
           <button className="example" type="button" onClick={() => input.current?.click()}>Trocar vídeo</button>
         </div>
         <fieldset className="video-presets" aria-label="Estilo da edição">
-          {videoStyles.map(option => <label key={option.id}>
-            <input type="radio" name="video-style" value={option.id} checked={style === option.id}
-              onChange={() => setStyle(option.id)} />
-            <span><strong>{option.label}</strong><span>{option.description}</span></span>
-          </label>)}
+          <legend>Estilo da edição</legend>
+          {videoStyles.map(option => {
+            const Icon = option.id === "dynamic" ? Sparkles : option.id === "natural" ? Clapperboard : Film;
+            return <label className={`video-preset ${style === option.id ? "selected" : ""}`} key={option.id}>
+              <input type="radio" name="video-style" value={option.id} checked={style === option.id}
+                onChange={() => setStyle(option.id)} />
+              <span className="video-preset-icon"><Icon size={21} aria-hidden="true" /></span>
+              <span className="video-preset-copy"><strong>{option.label}</strong><span>{option.description}</span></span>
+            </label>;
+          })}
         </fieldset>
+        {style !== "uncut" && <fieldset className="video-copy">
+          <legend>Personalizar cards <span>(opcional)</span></legend>
+          <p className="video-auto-note">O Tomada identifica automaticamente a fala, cria legendas e seleciona destaques. Preencha apenas se quiser substituir os textos dos cards.</p>
+          <label className="form-row">Nome do negócio
+            <input value={copy.business} maxLength={100} placeholder="Ex.: Café da Vila" onChange={event => setCustomText(previous => ({ ...previous, business: event.target.value }))} />
+          </label>
+          <label className="form-row">Gancho da abertura
+            <input value={copy.headline} maxLength={160} placeholder="Ex.: Seu café da manhã em outro nível" onChange={event => setCustomText(previous => ({ ...previous, headline: event.target.value }))} />
+          </label>
+          {style === "dynamic" && <label className="form-row">Destaques durante o vídeo
+            <textarea value={copy.highlights} maxLength={482} rows={3} placeholder="Até 3 frases, uma por linha" onChange={event => setCustomText(previous => ({ ...previous, highlights: event.target.value }))} />
+          </label>}
+          <label className="form-row">Chamada para ação
+            <input value={copy.cta} maxLength={160} placeholder="Ex.: Peça pelo WhatsApp" onChange={event => setCustomText(previous => ({ ...previous, cta: event.target.value }))} />
+          </label>
+          {style === "dynamic" && aiAvailable && <label className="video-ai-choice">
+            <input type="checkbox" checked={aiDirection} onChange={event => setAiDirection(event.target.checked)} />
+            <span><strong>Direção com IA</strong><span>Envia os textos e a transcrição disponível à NVIDIA para planejar cards e zooms. O arquivo de vídeo fica no computador.</span></span>
+          </label>}
+          <div className="video-audio-note"><AudioLines size={18} aria-hidden="true" /> Voz tratada automaticamente{style === "dynamic" ? " com efeitos de transição discretos." : "."}</div>
+        </fieldset>}
         <button className="primary" type="button" onClick={confirmEdit}>
-          {pendingJob?.style === style ? "Verificar edição" : "Confirmar e editar"}
+          {pendingJob?.signature === signature ? "Verificar edição" : "Confirmar e editar"}
         </button>
       </>}
       {error && <p className="error" role="alert">{error}</p>}

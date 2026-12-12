@@ -392,8 +392,9 @@ export default function Studio({ demo }: { demo: boolean }) {
             </button>}
           </div>
         </section>}
-        <VideoStudio active={step === "video"} headingRef={heading} onBusy={setVideoBusy}
-          branding={creative ? { business: brief.business.trim(), cta: creative.cta } : undefined}
+        <VideoStudio active={step === "video"} headingRef={heading} onBusy={setVideoBusy} aiAvailable={!demo}
+          branding={creative ? { business: brief.business.trim(), headline: creative.scenes[0]?.overlay || creative.title,
+            highlights: creative.scenes.slice(1, -1).map(scene => scene.overlay).slice(0, 3), cta: creative.cta } : undefined}
           backLabel={beforeVideo === "teleprompter" ? "Voltar ao teleprompter" : "Voltar ao briefing"}
           onBack={() => setStep(beforeVideo)} />
       </div>

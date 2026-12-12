@@ -19,13 +19,17 @@ Se já tiver uma gravação, abra **Vídeo** diretamente na navegação.
 
 Disponibilize `ffmpeg` e `ffprobe` no PATH do computador que roda o Tomada. A edição requer um FFmpeg com `libx264` e suporte à leitura de filtros de arquivo com `-/filter_complex`.
 
-Selecione um MP4, MOV ou WebM de até 200 MB e 5 minutos. Após carregar, escolha **Natural**, **Dinâmico** ou **Sem cortes** e clique em **Confirmar e editar**. Natural e Dinâmico identificam pausas pelo áudio. Dinâmico usa um limiar menor de duração e reduz mais as pausas. Os três estilos ajustam o volume quando há áudio e geram MP4 vertical de 1080 × 1920, preservando o quadro com barras quando necessário.
+Selecione um MP4, MOV ou WebM de até 200 MB e 5 minutos. Após carregar, escolha **Natural**, **Dinâmico** ou **Sem cortes**. Os dois primeiros estilos identificam pausas após uma limpeza leve do sinal, preservam pequenas margens de fala e aplicam microfades nos trechos cortados. O Dinâmico usa pausas mais curtas e inclui zooms pontuais, pequenos efeitos sonoros e tratamento de cor. A voz recebe redução de ruído, equalização, compressão e normalização de volume.
 
-Natural e Dinâmico usam o nome do negócio na abertura e a chamada para ação no fechamento. Dinâmico também adiciona zooms pontuais, marca alguns cortes com uma transição gráfica curta e realça números nas legendas. Para ativar legendas em português, baixe um [modelo multilíngue do Whisper](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base-q5_1.bin) e configure `WHISPER_MODEL_PATH` no `.env.local`. O FFmpeg deve incluir os filtros `whisper` e `ass`. A transcrição usa o áudio da gravação e roda localmente. Se o modelo estiver indisponível, a edição aplica os demais efeitos.
+As edições geram MP4 vertical de 1080 × 1920. Natural e Dinâmico preenchem áreas vazias com o fundo desfocado da própria gravação. Os cards de abertura, destaques e CTA usam os textos do roteiro ou os campos editáveis na etapa Vídeo. Os gráficos são desenhados localmente em Canvas e integrados ao MP4 pelo FFmpeg.
 
-O arquivo original do usuário é preservado. O servidor local edita em segundo plano e a página consulta o andamento. A prévia e a exportação usam o mesmo MP4 temporário. Importações e resultados ficam disponíveis por uma hora de inatividade e os arquivos expirados são limpos quando outro vídeo é importado.
+As legendas em português são geradas automaticamente, sem chave de API, pelo Whisper Small em execução local. Na primeira vez, o modelo é baixado para `.cache/whisper/`; o áudio permanece no computador. Os destaques e a chamada para ação são extraídos da fala se nenhum texto do roteiro for fornecido. No estilo Dinâmico, as palavras em destaque são sincronizadas com o áudio. Uma instalação existente do filtro `whisper` do FFmpeg pode ser usada opcionalmente via `WHISPER_MODEL_PATH`.
 
-Sem chave, a interface identifica o **Modo demo**. A geração usa modelos de texto locais e os tempos sugeridos para as cenas são estimativas. O briefing e o resultado ficam na memória da página durante a sessão.
+Com a NVIDIA configurada, a opção **Direção com IA** no estilo Dinâmico usa os textos dos cards, a transcrição disponível e os tempos dos cortes para definir a posição dos cards e zooms na linha do tempo. Os textos e tempos retornados passam por validação antes da renderização. Se a API falhar, a edição usa o plano local. O arquivo audiovisual permanece no computador.
+
+O arquivo original do usuário é preservado. O servidor local edita em segundo plano e a página consulta o andamento. A prévia e a exportação usam o mesmo MP4 temporário. Importações e resultados ficam disponíveis por uma hora de inatividade.
+
+Sem chave, a interface identifica o **Modo demo**. A geração usa modelos de texto locais e os tempos sugeridos para as cenas são estimativas. O briefing e o roteiro ficam na memória da sessão.
 
 ## Ativar a NVIDIA
 
